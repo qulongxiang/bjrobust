@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import type { AppEnv, AdminVariables } from "../env";
 import { isSuper, nowSql } from "../lib/auth";
 import { BANNER_PAGES, isBannerPage, readBannerEntries, saveBannerFile, setBannerPic } from "../lib/banner";
+import { normalizeContentImages } from "../lib/content";
 import { count, exec, rows } from "../lib/d1";
 import { hasContent, scaffoldSite } from "../lib/scaffold";
 import { createSlide, deleteSlide, readSlides, updateSlide } from "../lib/slide";
@@ -14,6 +15,7 @@ const app = new Hono<{ Bindings: AppEnv; Variables: AdminVariables }>();
 const CODE_RE = /^[a-z0-9-]{2,32}$/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 const COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const CN = "cn";
 
 function deny(c: { json: (b: unknown, s: number) => Response }) {
 	return c.json({ error: "仅平台超管可操作" }, 403);
@@ -391,6 +393,66 @@ app.delete("/platform/slides/:code/:id", async (c) => {
 	if (!site) return c.json({ error: "站点不存在" }, 404);
 	const ok = await deleteSlide(c.env, site.id, Number(c.req.param("id")));
 	if (!ok) return c.json({ error: "记录不存在" }, 404);
+	return c.json({ ok: true });
+});
+
+// ---- 跨站静态页内容（t_content，按 Called 页面键维护） ----
+// 与站点设置里的 /admin/content 同一张表、同一套写入规则，只是把目标站点从"当前生效站点"换成路径里的 :code，
+// 让超管在平台管理里一次维护多站，不必逐个切换站点。
+app.get("/platform/content/:code", async (c) => {
+	if (!isSuper(c.get("admin"))) return deny(c);
+	const site = await siteByCode(c.env, c.req.param("code").toLowerCase());
+	if (!site) return c.json({ error: "站点不存在" }, 404);
+	const list = await rows(
+		c.env.DB.prepare('SELECT id, Called, Content, NoteTime FROM t_content WHERE "SiteId" = ? AND Language = ? ORDER BY id').bind(
+			site.id,
+			CN,
+		),
+	);
+	return c.json({
+		ok: true,
+		code: site.code,
+		items: list.map((r) => ({
+			id: Number(r.id),
+			called: String(r.Called ?? ""),
+			content: String(r.Content ?? ""),
+			noteTime: String(r.NoteTime ?? ""),
+		})),
+	});
+});
+
+app.put("/platform/content/:code/:called", async (c) => {
+	if (!isSuper(c.get("admin"))) return deny(c);
+	const site = await siteByCode(c.env, c.req.param("code").toLowerCase());
+	if (!site) return c.json({ error: "站点不存在" }, 404);
+	const called = c.req.param("called").trim();
+	if (!called || called.length > 64) return c.json({ error: "页面键不合法" }, 400);
+	const b = await c.req.json().catch(() => null);
+	if (!b) return c.json({ error: "请求格式错误" }, 400);
+	// 与站点设置一致：写入前把本地图片引用规范化成 /assets/<R2 key>，站点目录用目标站点
+	const content = await normalizeContentImages(c.env, site.code, String(b.content ?? ""));
+	if (content === "") return c.json({ error: "内容不能为空" }, 400);
+	const db = c.env.DB;
+	const row = await db.prepare('SELECT id FROM t_content WHERE "SiteId" = ? AND Language = ? AND Called = ?').bind(site.id, CN, called).first();
+	if (row) {
+		await exec(
+			db.prepare('UPDATE t_content SET Content = ?, NoteTime = ? WHERE id = ? AND "SiteId" = ?'),
+			content,
+			nowSql(),
+			Number(row.id),
+			site.id,
+		);
+	} else {
+		await exec(
+			db.prepare('INSERT INTO t_content ("SiteId", Called, NoteTime, Content, Language) VALUES (?,?,?,?,?)'),
+			site.id,
+			called,
+			nowSql(),
+			content,
+			CN,
+		);
+	}
+	await audit(c, `保存站点 ${site.code} 静态页「${called}」`);
 	return c.json({ ok: true });
 });
 

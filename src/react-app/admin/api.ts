@@ -408,6 +408,15 @@ export const adminApi = {
 	) => req<{ ok: boolean }>(`/api/admin/platform/slides/${code}/${id}`, { method: "PUT", body: j(b) }),
 	platformDelSlide: (code: string, id: number) =>
 		req<{ ok: boolean }>(`/api/admin/platform/slides/${code}/${id}`, { method: "DELETE" }),
+
+	// 平台级静态页内容（t_content，按页面键维护）
+	platformContent: (code: string) =>
+		req<{ ok: boolean; code: string; items: ContentPage[] }>(`/api/admin/platform/content/${code}`),
+	savePlatformContent: (code: string, called: string, content: string) =>
+		req<{ ok: boolean }>(`/api/admin/platform/content/${code}/${encodeURIComponent(called)}`, {
+			method: "PUT",
+			body: j({ content }),
+		}),
 	platformOrphans: () =>
 		req<{
 			ok: boolean;

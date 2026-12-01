@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import ImageField from "../components/ImageField";
 import SlideEditor from "../components/SlideEditor";
-import { adminApi, type PlatformSite, type PlatformStats, type SiteTheme, type SlideItem } from "../api";
+import { adminApi, type ContentPage, type PlatformSite, type PlatformStats, type SiteTheme, type SlideItem } from "../api";
 
 const DEFAULT_THEME: SiteTheme = { primary: "#14508c", primaryDark: "#0e3c6e", accent: "#ff9f00" };
 
@@ -436,14 +436,21 @@ function MediaPanel({
 }) {
 	const [banners, setBanners] = useState<{ page: string; label: string; pic: string; url: string; updated: string }[]>([]);
 	const [slides, setSlides] = useState<SlideItem[]>([]);
+	const [pages, setPages] = useState<ContentPage[]>([]);
+	const [editingPage, setEditingPage] = useState<ContentPage | null>(null);
 	const [busy, setBusy] = useState("");
 	const [loading, setLoading] = useState(true);
 
 	const load = async () => {
 		try {
-			const [b, s] = await Promise.all([adminApi.platformBannerDetail(site.code), adminApi.platformSlides(site.code)]);
+			const [b, s, p] = await Promise.all([
+				adminApi.platformBannerDetail(site.code),
+				adminApi.platformSlides(site.code),
+				adminApi.platformContent(site.code),
+			]);
 			setBanners(b.items);
 			setSlides(s.items);
+			setPages(p.items);
 		} catch (e) {
 			onMsg(false, e instanceof Error ? e.message : "素材加载失败");
 		} finally {
@@ -531,6 +538,21 @@ function MediaPanel({
 		}
 	};
 
+	const savePage = async () => {
+		if (!editingPage) return;
+		setBusy(`content:${editingPage.called}`);
+		try {
+			await adminApi.savePlatformContent(site.code, editingPage.called, editingPage.content);
+			onMsg(true, `${site.code} 的「${editingPage.called}」已保存`);
+			setEditingPage(null);
+			await load();
+		} catch (e) {
+			onMsg(false, e instanceof Error ? e.message : "保存失败");
+		} finally {
+			setBusy("");
+		}
+	};
+
 	return (
 		<div className="admin-panel media-panel">
 			<div className="media-head">
@@ -594,6 +616,71 @@ function MediaPanel({
 				onPatch={patchSlide}
 				onDelete={delSlide}
 			/>
+
+			<h4 className="media-sub" style={{ marginTop: 22 }}>
+				静态页内容（t_content，按页面键维护）
+			</h4>
+			<p className="muted" style={{ marginTop: 0, marginBottom: 10, fontSize: 12 }}>
+				这里改的是 <b>{site.code}</b> 站的内容，与站点设置里的同一张表；保存时会把本地图片引用规范化到本站点目录。
+			</p>
+			{loading ? (
+				<div className="empty-tip">加载中…</div>
+			) : pages.length ? (
+				<table className="admin-table">
+					<thead>
+						<tr>
+							<th>页面键</th>
+							<th>更新时间</th>
+							<th>摘要</th>
+							<th>操作</th>
+						</tr>
+					</thead>
+					<tbody>
+						{pages.map((p) => (
+							<tr key={p.id}>
+								<td>{p.called}</td>
+								<td className="muted">{p.noteTime}</td>
+								<td className="cell-title muted" title={p.content}>
+									{p.content.replace(/<[^>]+>/g, "").slice(0, 60)}
+								</td>
+								<td>
+									<button className="btn small" onClick={() => setEditingPage({ ...p })}>
+										编辑
+									</button>
+								</td>
+							</tr>
+						))}
+					</tbody>
+				</table>
+			) : (
+				<div className="empty-tip">该站点还没有静态页内容（可用「初始化内容」生成占位页）</div>
+			)}
+
+			{editingPage ? (
+				<div className="modal-mask" onClick={() => !busy && setEditingPage(null)}>
+					<div className="modal" onClick={(e) => e.stopPropagation()}>
+						<h3>
+							编辑：{site.code} / {editingPage.called}
+						</h3>
+						<div className="admin-field">
+							<label>内容（HTML）</label>
+							<textarea
+								value={editingPage.content}
+								onChange={(e) => setEditingPage({ ...editingPage, content: e.target.value })}
+								style={{ minHeight: 260 }}
+							/>
+						</div>
+						<div className="modal-foot">
+							<button className="btn" disabled={!!busy} onClick={() => setEditingPage(null)}>
+								取消
+							</button>
+							<button className="btn primary" disabled={!!busy} onClick={savePage}>
+								{busy === `content:${editingPage.called}` ? "保存中…" : "保存"}
+							</button>
+						</div>
+					</div>
+				</div>
+			) : null}
 		</div>
 	);
 }
